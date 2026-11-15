@@ -1,4 +1,4 @@
-from datetime import date, datetime, time
+from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 import discord
@@ -86,15 +86,15 @@ async def daily_reminder():
                 todos[guild_id][channel_id] = incomplete
                 save_todos()
 
-            # Send reminder for incomplete tasks
+            # Skip the ping when nothing is left to do
             if not incomplete:
-                await channel.send(f"{mention} **Daily Task Reminder:**\nNo tasks!")
-            else:
-                message = f"{mention} **Daily Task Reminder:**\n"
-                for task in incomplete:
-                    details_text = f" - {task['details']}" if task["details"] else ""
-                    message += f"[ ] #{task['id']} **{task['name']}**{details_text}\n"
-                await channel.send(message)
+                continue
+
+            message = f"{mention} **Daily Task Reminder:**\n"
+            for task in incomplete:
+                details_text = f" - {task['details']}" if task["details"] else ""
+                message += f"[ ] #{task['id']} **{task['name']}**{details_text}\n"
+            await channel.send(message)
 
 
 @tasks.loop(time=time(hour=0, minute=0, tzinfo=ZoneInfo("America/Los_Angeles")))
@@ -141,18 +141,28 @@ async def on_ready():
 async def add(
     interaction: discord.Interaction,
     task: str,
-    notify_date: date | None = None,
+    notify_date: str | None = None,
 ):
     """Add a new task."""
     guild_id = interaction.guild_id
     channel_id = interaction.channel_id
     in_reminders = is_reminders_channel(interaction.channel)
 
-    if in_reminders and notify_date is None:
+    if in_reminders and not notify_date:
         await interaction.response.send_message(
             f"In **#{REMINDERS_CHANNEL}**, you must set a `notify_date` when adding a task."
         )
         return
+
+    parsed_date = None
+    if notify_date:
+        try:
+            parsed_date = datetime.strptime(notify_date.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            await interaction.response.send_message(
+                "Invalid `notify_date`. Use YYYY-MM-DD format (e.g. 2026-07-15)."
+            )
+            return
 
     if guild_id not in todos:
         todos[guild_id] = {}
@@ -175,8 +185,8 @@ async def add(
         "details": details,
         "done": False,
     }
-    if notify_date is not None:
-        new_task["notify_date"] = notify_date.isoformat()
+    if parsed_date is not None:
+        new_task["notify_date"] = parsed_date.isoformat()
 
     todos[guild_id][channel_id].append(new_task)
 

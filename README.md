@@ -62,6 +62,18 @@ This builds the image, runs the container, and mounts `.env` and a data director
 - Logs: `docker logs -f discord-todo-bot`
 - Stop: `docker stop discord-todo-bot`
 
+**Cluster (Docker Swarm).** The service runs on `orion1`. `swarm_startup.sh` lives on the manager, `orion0`, and creates that service from `lilgangus/discord-todo-bot:latest`. To ship a new build, push the image, then update the service from `orion0` (`--force` makes Swarm pull `:latest` again; the env file and todo JSON stay mounted):
+
+```bash
+docker build -t discord-todo-bot -f docker/Dockerfile .
+docker tag discord-todo-bot lilgangus/discord-todo-bot:latest
+docker push lilgangus/discord-todo-bot:latest
+```
+
+```bash
+docker service update --image lilgangus/discord-todo-bot:latest --force discord-todo-bot
+```
+
 ### 4. Discord channels
 
 Create these text channels (or adjust names in `utility/storage.py`):

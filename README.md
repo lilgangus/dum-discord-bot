@@ -1,6 +1,6 @@
 # Discord Todo Bot (not recommended for use :P)
 
-Dum (no intelligence, no vibes) Discord bot for managing to-do lists with slash commands. Tasks are stored per channel; daily reminders post incomplete tasks to a configured channel and move completed ones to a "done" channel. A separate **#reminders** channel supports date-based notifications at midnight.
+Dum (no intelligence, no vibes) Discord bot for managing to-do lists with slash commands. Tasks are stored per channel; daily reminders post incomplete tasks to a configured channel and move completed ones to a "done" channel. `/timed_reminder` stores a date and time on the task and notifies in that same channel when the timeout for that task fires.
 Main motiviation: wanted bot to selfhost
 
 ## Commands
@@ -8,11 +8,11 @@ Main motiviation: wanted bot to selfhost
 | Command | Description |
 |--------|-------------|
 | `/add task` | Add a task (use `\|` for details, e.g. `Buy milk \| 2% gallon`) |
-| `/add task notify_date` | In **#reminders**, set a due date (notified at midnight that day) |
+| `/timed_reminder` | Add a task that notifies at a date and time (`YYYY-MM-DD` and `HH:MM`, 24-hour) |
 | `/list` | List tasks in this channel |
 | `/listall` | List tasks from all channels |
 | `/done` | Mark a task as completed |
-| `/edit` | Edit a task's name or details |
+| `/edit` | Edit a task's name, details, or reminder date and time |
 | `/remove` | Delete task(s) |
 | `/help` | Show help |
 
@@ -79,10 +79,11 @@ docker service update --image lilgangus/discord-todo-bot:latest --force discord-
 Create these text channels (or adjust names in `utility/storage.py`):
 
 - **to-do** – receives the daily 9:00 AM reminder of incomplete tasks (America/Los_Angeles).
-- **reminders** – date-based reminders; tasks notify at **midnight** on their due date (same timezone).
 - **done-tasks** – completed tasks are posted here when marked done or removed.
 
-No changes are needed in the [Discord Developer Portal](https://discord.com/developers/applications) if the bot is already invited with `bot` and `applications.commands` scopes. Slash commands work in any channel the bot can read. Just create the **#reminders** channel and ensure the bot has permission to send messages there.
+`/timed_reminder` can be used in any channel. The task is saved in that channel and notifies there once, at the chosen time (America/Los_Angeles). It is left out of the daily 9:00 AM list. On startup, and whenever a timed task is added or edited, the bot sets a timeout for that exact date and time.
+
+No changes are needed in the [Discord Developer Portal](https://discord.com/developers/applications) if the bot is already invited with `bot` and `applications.commands` scopes. Slash commands work in any channel the bot can read. Ensure the bot has permission to send messages in channels where you want timed reminders.
 
 ## Requirements
 

@@ -1,22 +1,22 @@
 from datetime import datetime, time
-from zoneinfo import ZoneInfo
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from utility.scheduler import bind_bot, schedule_timed_tasks
 from utility.storage import (
     TOKEN,
     REMINDER_HOUR,
     REMINDER_MINUTE,
     REMINDER_MENTION,
     REMINDER_CHANNELS,
-    REMINDERS_CHANNEL,
     DONE_CHANNEL,
+    LOCAL_TZ,
     todos,
     save_todos,
-    is_reminders_channel,
     format_notify_date,
+    parse_notify_when,
 )
 from utility.ui_components import (
     DoneTaskView,
@@ -39,18 +39,18 @@ async def help_command(interaction: discord.Interaction):
     help_text = """**Todo Bot Commands**
 
 - **/add task** - Add a new task (use `|` for details, e.g. `Buy milk | 2% gallon`)
-- **/add task notify_date** - In **#reminders**, also set a due date (notified at midnight that day)
+- **/timed_reminder** - Add a task that notifies at a specific date and time (`YYYY-MM-DD` and `HH:MM`)
 - **/list** - Show all tasks in this channel
 - **/listall** - Show all tasks from all channels
 - **/done** - Mark a task as completed (dropdown selector)
-- **/edit** - Edit a task's name or details (dropdown + modal)
+- **/edit** - Edit a task's name, details, or reminder date and time (dropdown + modal)
 - **/remove** - Delete task(s) (multi-select dropdown)
 - **/help** - Show this help message
 """
     await interaction.response.send_message(help_text)
 
 
-@tasks.loop(time=time(hour=REMINDER_HOUR, minute=REMINDER_MINUTE, tzinfo=ZoneInfo("America/Los_Angeles")))
+@tasks.loop(time=time(hour=REMINDER_HOUR, minute=REMINDER_MINUTE, tzinfo=LOCAL_TZ))
 async def daily_reminder():
     """Send daily reminder of incomplete tasks to specified channels."""
     # Format mention (user ID becomes <@id>, otherwise use as-is)
@@ -69,9 +69,11 @@ async def daily_reminder():
             channel_id = channel.id
             channel_tasks = todos.get(guild_id, {}).get(channel_id, [])
 
-            # Separate done and incomplete tasks
+            # Separate done and incomplete tasks. A task with a specific time
+            # notifies only at that time, so it stays out of the daily list.
             done_tasks = [task for task in channel_tasks if task["done"]]
-            incomplete = [task for task in channel_tasks if not task["done"]]
+            remaining = [task for task in channel_tasks if not task["done"]]
+            daily = [task for task in remaining if not task.get("notify_time")]
 
             # Remove done tasks and log to done channel
             if done_tasks and done_channel:
@@ -83,50 +85,26 @@ async def daily_reminder():
 
             # Remove done tasks from the list
             if done_tasks:
-                todos[guild_id][channel_id] = incomplete
+                todos[guild_id][channel_id] = remaining
                 save_todos()
 
             # Skip the ping when nothing is left to do
-            if not incomplete:
+            if not daily:
                 continue
 
             message = f"{mention} **Daily Task Reminder:**\n"
-            for task in incomplete:
+            for task in daily:
                 details_text = f" - {task['details']}" if task["details"] else ""
                 message += f"[ ] #{task['id']} **{task['name']}**{details_text}\n"
             await channel.send(message)
 
 
-@tasks.loop(time=time(hour=0, minute=0, tzinfo=ZoneInfo("America/Los_Angeles")))
-async def date_reminder():
-    """Notify about reminder tasks whose due date is today (at midnight)."""
-    mention = f"<@{REMINDER_MENTION}>" if REMINDER_MENTION.isdigit() else REMINDER_MENTION
-    today = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
-
-    for guild in bot.guilds:
-        channel = discord.utils.get(guild.text_channels, name=REMINDERS_CHANNEL)
-        if not channel:
-            continue
-
-        channel_tasks = todos.get(guild.id, {}).get(channel.id, [])
-        due_today = [
-            task for task in channel_tasks
-            if not task["done"] and task.get("notify_date") == today
-        ]
-        if not due_today:
-            continue
-
-        message = f"{mention} **Reminders for today:**\n"
-        for task in due_today:
-            details_text = f" - {task['details']}" if task["details"] else ""
-            message += f"[ ] #{task['id']} **{task['name']}**{details_text}\n"
-        await channel.send(message)
-
-
 @bot.event
 async def on_ready():
-    daily_reminder.start()
-    date_reminder.start()
+    bind_bot(bot)
+    if not daily_reminder.is_running():
+        daily_reminder.start()
+    schedule_timed_tasks()
     # Sync slash commands with Discord
     await bot.tree.sync()
     print(f"{bot.user} is now online!")
@@ -136,33 +114,11 @@ async def on_ready():
 @bot.tree.command(name="add", description="Add a new task to this channel")
 @app_commands.describe(
     task="Task name, optionally followed by | and details",
-    notify_date="Due date for reminders (required in #reminders; notified at midnight)",
 )
-async def add(
-    interaction: discord.Interaction,
-    task: str,
-    notify_date: str | None = None,
-):
+async def add(interaction: discord.Interaction, task: str):
     """Add a new task."""
     guild_id = interaction.guild_id
     channel_id = interaction.channel_id
-    in_reminders = is_reminders_channel(interaction.channel)
-
-    if in_reminders and not notify_date:
-        await interaction.response.send_message(
-            f"In **#{REMINDERS_CHANNEL}**, you must set a `notify_date` when adding a task."
-        )
-        return
-
-    parsed_date = None
-    if notify_date:
-        try:
-            parsed_date = datetime.strptime(notify_date.strip(), "%Y-%m-%d").date()
-        except ValueError:
-            await interaction.response.send_message(
-                "Invalid `notify_date`. Use YYYY-MM-DD format (e.g. 2026-07-15)."
-            )
-            return
 
     if guild_id not in todos:
         todos[guild_id] = {}
@@ -185,13 +141,67 @@ async def add(
         "details": details,
         "done": False,
     }
-    if parsed_date is not None:
-        new_task["notify_date"] = parsed_date.isoformat()
 
     todos[guild_id][channel_id].append(new_task)
 
     save_todos()
-    date_text = format_notify_date(new_task.get("notify_date"))
+    await interaction.response.send_message(f"Task #{task_id} added: **{taskname}**")
+
+
+@bot.tree.command(name="timed_reminder", description="Add a task that notifies at a specific date and time")
+@app_commands.describe(
+    task="Task name, optionally followed by | and details",
+    notify_date="Date to notify (YYYY-MM-DD)",
+    notify_time="Time to notify (HH:MM, 24-hour, America/Los_Angeles)",
+)
+async def timed_reminder(
+    interaction: discord.Interaction,
+    task: str,
+    notify_date: str,
+    notify_time: str,
+):
+    """Add a task that notifies once, at its exact date and time."""
+    when = parse_notify_when(notify_date, notify_time)
+    if when is None:
+        await interaction.response.send_message(
+            "Invalid date or time. Use YYYY-MM-DD and HH:MM (24-hour), e.g. 2026-07-15 and 09:30."
+        )
+        return
+    if when <= datetime.now(LOCAL_TZ):
+        await interaction.response.send_message(
+            "That date and time is already past. Pick a future time (America/Los_Angeles)."
+        )
+        return
+
+    guild_id = interaction.guild_id
+    channel_id = interaction.channel_id
+    if guild_id not in todos:
+        todos[guild_id] = {}
+    if channel_id not in todos[guild_id]:
+        todos[guild_id][channel_id] = []
+
+    if "|" in task:
+        parts = task.split("|", 1)
+        taskname = parts[0].strip()
+        details = parts[1].strip()
+    else:
+        taskname = task.strip()
+        details = ""
+
+    task_id = max((t["id"] for t in todos[guild_id][channel_id]), default=0) + 1
+    new_task = {
+        "id": task_id,
+        "name": taskname,
+        "details": details,
+        "done": False,
+        "notify_date": when.date().isoformat(),
+        "notify_time": when.strftime("%H:%M"),
+    }
+    todos[guild_id][channel_id].append(new_task)
+    save_todos()
+    schedule_timed_tasks()
+
+    date_text = format_notify_date(new_task["notify_date"], new_task["notify_time"])
     await interaction.response.send_message(f"Task #{task_id} added: **{taskname}**{date_text}")
 
 
@@ -211,7 +221,7 @@ async def list_tasks(interaction: discord.Interaction):
     for task in channel_tasks:
         status = "[x]" if task["done"] else "[ ]"
         details_text = f" - {task['details']}" if task["details"] else ""
-        date_text = format_notify_date(task.get("notify_date"))
+        date_text = format_notify_date(task.get("notify_date"), task.get("notify_time"))
         message += f"{status} #{task['id']} **{task['name']}**{details_text}{date_text}\n"
 
     await interaction.response.send_message(message)
@@ -241,7 +251,7 @@ async def list_all_tasks(interaction: discord.Interaction):
         for task in channel_tasks:
             status = "[x]" if task["done"] else "[ ]"
             details_text = f" - {task['details']}" if task["details"] else ""
-            date_text = format_notify_date(task.get("notify_date"))
+            date_text = format_notify_date(task.get("notify_date"), task.get("notify_time"))
             message += f"{status} #{task['id']} **{task['name']}**{details_text}{date_text}\n"
         has_tasks = True
 
@@ -280,7 +290,7 @@ async def edit(interaction: discord.Interaction):
         await interaction.response.send_message("No tasks found.")
         return
 
-    view = EditTaskView(guild_id, channel_id, is_reminders_channel(interaction.channel))
+    view = EditTaskView(guild_id, channel_id)
     await interaction.response.send_message("Select a task to edit:", view=view)
 
 

@@ -1,6 +1,8 @@
 import json
 import os
 import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
@@ -15,8 +17,8 @@ REMINDER_HOUR = 9
 REMINDER_MINUTE = 0
 REMINDER_MENTION = os.getenv("DISCORD_USERNAME_ID", "@everyone")
 REMINDER_CHANNELS = ["to-do"]  # List of channel names to send daily reminders to
-REMINDERS_CHANNEL = "reminders"  # Channel for date-based reminders (not daily digest)
 DONE_CHANNEL = "done-tasks"  # Channel to post removed/completed tasks
+LOCAL_TZ = ZoneInfo("America/Los_Angeles")
 
 # In-memory storage for todos (per guild, per channel)
 # Structure: todos[guild_id][channel_id] = [tasks...]
@@ -55,14 +57,22 @@ def save_todos():
         json.dump(todos, f, indent=2)
 
 
-def is_reminders_channel(channel) -> bool:
-    """Return True if the channel is the configured reminders channel."""
-    return channel is not None and channel.name == REMINDERS_CHANNEL
+def parse_notify_when(notify_date: str, notify_time: str) -> datetime | None:
+    """Parse YYYY-MM-DD and HH:MM into a local datetime, or None if either is invalid."""
+    try:
+        day = datetime.strptime(notify_date.strip(), "%Y-%m-%d").date()
+        clock = datetime.strptime(notify_time.strip(), "%H:%M").time()
+    except (AttributeError, ValueError):
+        return None
+    return datetime.combine(day, clock, tzinfo=LOCAL_TZ)
 
 
-def format_notify_date(notify_date: str | None) -> str:
-    """Format a stored ISO date for display, or empty string if unset."""
-    return f" (due {notify_date})" if notify_date else ""
+def format_notify_date(notify_date: str | None, notify_time: str | None = None) -> str:
+    """Format a stored date and optional time for display, or empty string if unset."""
+    if not notify_date:
+        return ""
+    when = f"{notify_date} {notify_time}" if notify_time else notify_date
+    return f" (due {when})"
 
 
 # Load existing todos on startup

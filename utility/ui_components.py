@@ -3,7 +3,15 @@ from datetime import datetime
 import discord
 from discord import ui
 
-from utility.storage import todos, save_todos, DONE_CHANNEL
+from utility.scheduler import schedule_timed_tasks
+from utility.storage import (
+    DONE_CHANNEL,
+    LOCAL_TZ,
+    format_notify_date,
+    parse_notify_when,
+    save_todos,
+    todos,
+)
 
 
 class DoneTaskSelect(ui.Select):
@@ -48,12 +56,12 @@ class DoneTaskView(ui.View):
 
 
 class EditTaskModal(ui.Modal):
-    def __init__(self, guild_id, channel_id, task_id, task_name, task_details, notify_date=None, is_reminders=False):
+    def __init__(self, guild_id, channel_id, task_id, task_name, task_details, notify_date=None, notify_time=None):
         super().__init__(title="Edit Task")
         self.guild_id = guild_id
         self.channel_id = channel_id
         self.task_id = task_id
-        self.is_reminders = is_reminders
+        self.has_schedule = bool(notify_date or notify_time)
 
         self.name_input = ui.TextInput(
             label="Task Name",
@@ -70,33 +78,57 @@ class EditTaskModal(ui.Modal):
         self.add_item(self.name_input)
         self.add_item(self.details_input)
 
-        if is_reminders:
+        if self.has_schedule:
             self.date_input = ui.TextInput(
                 label="Due Date (YYYY-MM-DD)",
                 default=notify_date or "",
                 placeholder="2026-07-15",
                 max_length=10,
             )
+            self.time_input = ui.TextInput(
+                label="Due Time (HH:MM, 24-hour)",
+                default=notify_time or "00:00",
+                placeholder="09:30",
+                max_length=5,
+            )
             self.add_item(self.date_input)
+            self.add_item(self.time_input)
 
     async def on_submit(self, interaction: discord.Interaction):
         channel_tasks = todos.get(self.guild_id, {}).get(self.channel_id, [])
         for task in channel_tasks:
             if task["id"] == self.task_id:
-                task["name"] = self.name_input.value
-                task["details"] = self.details_input.value
-                if self.is_reminders:
-                    date_str = self.date_input.value.strip()
-                    try:
-                        datetime.strptime(date_str, "%Y-%m-%d")
-                    except ValueError:
+                date_str = None
+                time_str = None
+                if self.has_schedule:
+                    when = parse_notify_when(self.date_input.value, self.time_input.value)
+                    if when is None:
                         await interaction.response.send_message(
-                            "Invalid date. Use YYYY-MM-DD format.", ephemeral=True
+                            "Invalid date or time. Use YYYY-MM-DD and HH:MM (24-hour).",
+                            ephemeral=True,
                         )
                         return
+                    date_str = when.date().isoformat()
+                    time_str = when.strftime("%H:%M")
+                    schedule_changed = (
+                        date_str != task.get("notify_date")
+                        or time_str != task.get("notify_time")
+                    )
+                    if schedule_changed and when <= datetime.now(LOCAL_TZ):
+                        await interaction.response.send_message(
+                            "That date and time is already past. Pick a future time (America/Los_Angeles).",
+                            ephemeral=True,
+                        )
+                        return
+                task["name"] = self.name_input.value
+                task["details"] = self.details_input.value
+                if date_str is not None and time_str is not None:
                     task["notify_date"] = date_str
+                    task["notify_time"] = time_str
                 save_todos()
-                date_text = f" (due {task['notify_date']})" if task.get("notify_date") else ""
+                if self.has_schedule:
+                    schedule_timed_tasks()
+                date_text = format_notify_date(task.get("notify_date"), task.get("notify_time"))
                 await interaction.response.send_message(
                     f"Task #{self.task_id} updated: **{task['name']}**{date_text}"
                 )
@@ -104,10 +136,9 @@ class EditTaskModal(ui.Modal):
 
 
 class EditTaskSelect(ui.Select):
-    def __init__(self, guild_id, channel_id, is_reminders=False):
+    def __init__(self, guild_id, channel_id):
         self.guild_id = guild_id
         self.channel_id = channel_id
-        self.is_reminders = is_reminders
         channel_tasks = todos.get(guild_id, {}).get(channel_id, [])
         options = [
             discord.SelectOption(
@@ -129,16 +160,16 @@ class EditTaskSelect(ui.Select):
         modal = EditTaskModal(
             guild_id, channel_id, task["id"],
             task["name"], task["details"],
-            task.get("notify_date"), self.is_reminders,
+            task.get("notify_date"), task.get("notify_time"),
         )
         await interaction.response.send_modal(modal)
         await interaction.message.delete()
 
 
 class EditTaskView(ui.View):
-    def __init__(self, guild_id, channel_id, is_reminders=False):
+    def __init__(self, guild_id, channel_id):
         super().__init__(timeout=60)
-        self.add_item(EditTaskSelect(guild_id, channel_id, is_reminders))
+        self.add_item(EditTaskSelect(guild_id, channel_id))
 
     async def on_timeout(self):
         pass
